@@ -1,0 +1,19 @@
+{
+    "Local": {
+        "Email": {
+            "smtp_host": "smtp.gmail.com",
+            "smtp_port": 587,
+            "user": "rafaerucorzo@gmail.com",
+            "app_password": "mrzv kpqi qumf suvj",
+            "notify_recipients": "rafaerucorzo@gmail.com"
+        }
+    },
+    "Server": {
+        "Email": {
+            "smtp_host": "smtp.gmail.com",
+            "smtp_port": 587,
+            "user": "rafaerucorzo@gmail.com",
+            "app_password": "mrzv kpqi qumf suvj"
+        }
+    }
+}
