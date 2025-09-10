@@ -1,4 +1,3 @@
-# mergeCSV.py
 from pathlib import Path
 from typing import Iterable, Optional, Tuple, List
 import pandas as pd
@@ -15,6 +14,7 @@ import csv
 DEFAULT_INPUT = "SubirFormLeadsLinkedin"
 DEFAULT_OUTPUT = "FormLeadsLinkedin"
 DEFAULT_BACKUP = "FormLeadsLinkedinBK"
+DEFAULT_BACKUP_INPUT = "SubirFormLeadsLinkedinBK"
 GLOB_PATTERN = "*.csv"
 CHUNKSIZE = 200_000
 
@@ -65,10 +65,6 @@ def RegistrarLog(
     nombre_proceso: Optional[str] = None,
     otros_detalles: Optional[str] = None,
 ) -> None:
-    """
-    Escribe línea en stdout/stderr y en Logs.txt.
-    Mantiene la variable global LOG_WRITE_OK para que el orquestador informe si falló.
-    """
     global LOG_WRITE_OK
     try:
         ts = ObtenerFechaHoraLocal().strftime("%Y-%m-%d %H:%M:%S")
@@ -102,8 +98,8 @@ def RegistrarLog(
             file=sys.stderr,
         )
 
-
 # ------------------ utilidades CSV / encoding / chunks ------------------
+
 
 def EsUtf8(b: bytes) -> bool:
     try:
@@ -114,10 +110,6 @@ def EsUtf8(b: bytes) -> bool:
 
 
 def AbrirTextoBytes(path: Path) -> Tuple[str, str]:
-    """
-    Lee el fichero como bytes y devuelve (texto_decodificado, encoding_usado).
-    Intenta utf-8, si falla usa latin-1 para preservar bytes de Windows.
-    """
     b = path.read_bytes()
     if EsUtf8(b):
         return b.decode("utf-8"), "utf-8"
@@ -182,10 +174,6 @@ def ObtenerUltimoArchivo(carpeta: Path, patron: str = "*") -> Optional[Path]:
 
 
 def CopiarABackup(src_path: Path, carpeta_backup: Path) -> Optional[Path]:
-    """
-    Copia src_path a carpeta_backup evitando duplicados por hash. Si existe archivo distinto,
-    lo renombra añadiendo timestamp.
-    """
     try:
         carpeta_backup.mkdir(parents=True, exist_ok=True)
         destino = carpeta_backup / src_path.name
@@ -213,23 +201,53 @@ def CopiarABackup(src_path: Path, carpeta_backup: Path) -> Optional[Path]:
         return None
 
 
-def EliminarArchivosProcesados(archivos: List[Path]):
-    for f in archivos:
-        try:
-            if f.exists() and f.is_file():
-                f.unlink()
+def EliminarArchivosProcesados(archivos: List[Path], backup_input_dir: Optional[Path] = None):
+    try:
+        if backup_input_dir:
+            # crear subcarpeta con timestamp para agrupar esta ejecución
+            ts = ObtenerFechaHoraLocal().strftime("%d%m%Y_%H%M%S")
+            carpeta_dest = backup_input_dir / f"ArchivosLinkedin_{ts}"
+            carpeta_dest.mkdir(parents=True, exist_ok=True)
+
+            for f in archivos:
+                try:
+                    if f.exists() and f.is_file():
+                        destino = carpeta_dest / f.name
+                        # si por alguna razón ya existe, renombra con timestamp corto
+                        if destino.exists():
+                            destino = carpeta_dest / \
+                                f"{f.stem}_{int(ObtenerFechaHoraLocal().timestamp())}{f.suffix}"
+                        shutil.move(str(f), str(destino))
+                        RegistrarLog(
+                            f"Movido archivo de entrada a backup_input: {f.name} -> {destino}",
+                            "INFO",
+                            etapa="FIN",
+                            nombre_proceso="MoverInputBackup",
+                        )
+                except Exception as e:
+                    RegistrarLog(
+                        f"Error moviendo {f} a {carpeta_dest}: {e}\n{traceback.format_exc()}",
+                        "ERROR",
+                        etapa="ERROR",
+                        nombre_proceso="MoverInputBackup",
+                    )
+            return
+        for f in archivos:
+            try:
+                if f.exists() and f.is_file():
+                    f.unlink()
+                    RegistrarLog(
+                        f"Eliminado archivo de entrada procesado: {f.name}", "INFO", etapa="FIN", nombre_proceso="EliminarEntrada"
+                    )
+            except Exception as e:
                 RegistrarLog(
-                    f"Eliminado archivo de entrada procesado: {f.name}", "INFO")
-        except Exception as e:
-            RegistrarLog(f"Error eliminando {f}: {e}", "ERROR")
+                    f"Error eliminando {f}: {e}", "ERROR", etapa="ERROR", nombre_proceso="EliminarEntrada")
+    except Exception as e:
+        RegistrarLog(f"Error en EliminarArchivosProcesados: {e}\n{traceback.format_exc()}",
+                     "ERROR", etapa="ERROR", nombre_proceso="EliminarArchivosProcesados")
 
 
 def MoverEliminarArchivos(out_dir: Path, backup_dir: Optional[Path]):
-    """
-    Asegura que out_dir quede vacío antes de escribir la nueva versión. Si backup_dir está dado,
-    mueve archivos allí (evita duplicados por hash), si no, borra.
-    Maneja tanto .csv como .xlsx.
-    """
     if not out_dir.exists():
         return
     for suf in (".xlsx", ".csv"):
@@ -290,10 +308,6 @@ def UnificarCsvCarpeta(
     sep: str = ",",
     carpeta_backup: Optional[str] = DEFAULT_BACKUP,
 ) -> Tuple[str, Optional[str], List[str], List[str], List[str], int, List[str], bool]:
-    """
-    Realiza la unificación de CSVs en carpeta_entrada, valida cabeceras, genera un único CSV en carpeta_out.
-    Devuelve la tupla completa con detalles para el orquestador y correo.
-    """
     global LOG_WRITE_OK
     proyecto = Path(__file__).parent.resolve()
 
@@ -357,6 +371,17 @@ def UnificarCsvCarpeta(
         else:
             backup_path_obj = carpeta_backup_path
 
+    backup_input_path_obj: Optional[Path] = None
+    try:
+        carpeta_backup_input_path = Path(DEFAULT_BACKUP_INPUT)
+        if not carpeta_backup_input_path.is_absolute():
+            backup_input_path_obj = (directorio_linkedin / carpeta_backup_input_path).resolve(
+            ) if directorio_linkedin else (proyecto / carpeta_backup_input_path).resolve()
+        else:
+            backup_input_path_obj = carpeta_backup_input_path
+    except Exception:
+        backup_input_path_obj = None
+
     # Detectar carpetas faltantes ANTES de crearlas
     if not carpeta_in.exists():
         missing_dirs.append(DEFAULT_INPUT)
@@ -364,6 +389,8 @@ def UnificarCsvCarpeta(
         missing_dirs.append(DEFAULT_OUTPUT)
     if backup_path_obj and not backup_path_obj.exists():
         missing_dirs.append(DEFAULT_BACKUP)
+    if backup_input_path_obj and not backup_input_path_obj.exists():
+        missing_dirs.append(DEFAULT_BACKUP_INPUT)
 
     # Crear carpetas si no existen (comportamiento original)
     try:
@@ -378,6 +405,10 @@ def UnificarCsvCarpeta(
         if backup_path_obj and not backup_path_obj.exists():
             backup_path_obj.mkdir(parents=True, exist_ok=True)
             RegistrarLog(f"Carpeta backup creada: {backup_path_obj}",
+                         "INFO", etapa="FIN", nombre_proceso="PreparacionCarpetas")
+        if backup_input_path_obj and not backup_input_path_obj.exists():
+            backup_input_path_obj.mkdir(parents=True, exist_ok=True)
+            RegistrarLog(f"Carpeta backup_input creada: {backup_input_path_obj}",
                          "INFO", etapa="FIN", nombre_proceso="PreparacionCarpetas")
     except Exception as e:
         RegistrarLog(f"Error creando carpetas: {e}\n{traceback.format_exc()}",
@@ -528,7 +559,8 @@ def UnificarCsvCarpeta(
                 RegistrarLog("Contenido idéntico a la versión previa; no se genera nuevo archivo.",
                              "INFO", etapa="FIN", nombre_proceso="ComparacionHash")
                 # eliminar archivos procesados
-                EliminarArchivosProcesados(archivos_procesados)
+                EliminarArchivosProcesados(
+                    archivos_procesados, backup_input_path_obj)
                 return (str(archivo_prev), None, archivos_unificados, archivos_ignorados, errores, total_filas, missing_dirs, LOG_WRITE_OK)
             # si diferente, proceder a reemplazo
             RegistrarLog("Contenido diferente: se procederá a reemplazar la versión viva por la nueva.",
@@ -538,7 +570,6 @@ def UnificarCsvCarpeta(
                          "ERROR", etapa="ERROR", nombre_proceso="ComparacionHash")
             errores.append(f"ComparacionHash: {e}")
 
-    # reemplazo / escritura nueva versión
     try:
         # mover/eliminar archivos previos en carpeta_out antes de escribir la nueva versión
         MoverEliminarArchivos(carpeta_out, backup_path_obj)
@@ -557,7 +588,7 @@ def UnificarCsvCarpeta(
                 backup_creado_path) if backup_creado_path else None
 
         # eliminar archivos CSV procesados
-        EliminarArchivosProcesados(archivos_procesados)
+        EliminarArchivosProcesados(archivos_procesados, backup_input_path_obj)
 
         return (str(ruta_salida), backup_creado, archivos_unificados, archivos_ignorados, errores, total_filas, missing_dirs, LOG_WRITE_OK)
     except Exception as e:
